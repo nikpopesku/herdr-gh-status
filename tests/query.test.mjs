@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildQuery, isRateLimit, parse, parseRollup, parseRuns } from "../mods/gh-status/query.js";
+import { buildQuery, isRateLimit, mergeRuns, parse, parseRollup, parseRuns, runsPaths } from "../mods/gh-status/query.js";
 
 const run = (id, name) => ({ databaseId: id, url: `https://github.com/o/r/actions/runs/${id}`, workflow: { name } });
 const check = (name, status, conclusion, wr) => ({
@@ -13,6 +13,8 @@ test("buildQuery adds an alias per valid repo and drops unsafe names", () => {
   assert.match(q, /r1: repository\(owner: "o", name: "b"\)/);
   assert.doesNotMatch(q, /r2:/);
   assert.match(q, /author:@me/);
+  assert.match(q, /viewer \{ login \}/);
+  assert.match(q, /headRefName/);
 });
 
 test("parseRollup groups checks by workflow run and counts progress", () => {
@@ -42,8 +44,9 @@ test("skipped and cancelled checks are neutral, not failures", () => {
 test("parse maps PRs and default branches", () => {
   const data = {
     rateLimit: { remaining: 4900, resetAt: "2026-01-01T00:00:00Z" },
+    viewer: { login: "me" },
     prs: { nodes: [
-      { number: 7, title: "T", url: "u", isDraft: true, updatedAt: "x", reviewDecision: "APPROVED", mergeable: "CONFLICTING",
+      { number: 7, title: "T", url: "u", isDraft: true, updatedAt: "x", reviewDecision: "APPROVED", mergeable: "CONFLICTING", headRefName: "feat/x",
         repository: { nameWithOwner: "o/r" },
         commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [check("t", "COMPLETED", "SUCCESS", run(9, "CI"))] } } } }] } },
       {},
@@ -56,10 +59,12 @@ test("parse maps PRs and default branches", () => {
   assert.deepEqual([m.prs[0].repo, m.prs[0].number, m.prs[0].draft, m.prs[0].conflict, m.prs[0].review], ["o/r", 7, true, true, "APPROVED"]);
   assert.deepEqual(m.branches.map((b) => [b.repo, b.branch, b.oid]), [["o/r", "main", "abcdef1"]]);
   assert.equal(m.rate.remaining, 4900);
+  assert.equal(m.login, "me");
+  assert.equal(m.prs[0].branch, "feat/x");
 });
 
 test("parse copes with no PRs", () => {
-  assert.deepEqual(parse({ prs: { nodes: [] } }), { prs: [], branches: [], rate: null });
+  assert.deepEqual(parse({ prs: { nodes: [] } }), { prs: [], branches: [], rate: null, login: null });
 });
 
 test("parseRuns maps REST workflow runs", () => {
@@ -77,4 +82,25 @@ test("isRateLimit recognises primary and secondary limits", () => {
   assert.ok(isRateLimit("You have exceeded a secondary rate limit"));
   assert.ok(!isRateLimit("HTTP 404: Not Found"));
   assert.ok(!isRateLimit(undefined));
+});
+
+test("runsPaths asks GitHub to filter by actor and by my PR branches", () => {
+  const paths = runsPaths("o/r", "me", ["feat/x", "fix", "feat/x", "", "a", "b", "c", "d"]);
+  assert.deepEqual(paths, [
+    "repos/o/r/actions/runs?actor=me&per_page=8",
+    "repos/o/r/actions/runs?branch=feat%2Fx&per_page=3",
+    "repos/o/r/actions/runs?branch=fix&per_page=3",
+    "repos/o/r/actions/runs?branch=a&per_page=3",
+    "repos/o/r/actions/runs?branch=b&per_page=3",
+    "repos/o/r/actions/runs?branch=c&per_page=3",
+  ], "branches deduped, empty dropped, capped at 5");
+  assert.deepEqual(runsPaths("o/r", null, []), [], "no login and no branches: no unfiltered request");
+  assert.deepEqual(runsPaths("o/r", null, ["x"]), ["repos/o/r/actions/runs?branch=x&per_page=3"]);
+  for (const p of paths) assert.match(p, /\?(actor|branch)=/);
+});
+
+test("mergeRuns drops runs seen in more than one list", () => {
+  const merged = mergeRuns([[{ id: 1, n: "a" }, { id: 2 }], [{ id: 1, n: "b" }, { id: 3 }]]);
+  assert.deepEqual(merged.map((r) => r.id), [1, 2, 3]);
+  assert.equal(merged[0].n, "a", "first wins");
 });
