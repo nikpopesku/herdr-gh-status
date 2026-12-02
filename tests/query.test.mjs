@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeRepos, buildQuery, isRateLimit, mergeRuns, parse, parseRollup, parseRuns, runsPaths } from "../mods/gh-status/query.js";
+import { activeRepos, buildQuery, describeError, isRateLimit, mergeRuns, parse, parseRollup, parseRuns, runsPaths, shownMachine } from "../mods/gh-status/query.js";
 
 const run = (id, name) => ({ databaseId: id, url: `https://github.com/o/r/actions/runs/${id}`, workflow: { name } });
 const check = (name, status, conclusion, wr) => ({
@@ -133,4 +133,21 @@ test("mergeRuns drops runs seen in more than one list", () => {
   const merged = mergeRuns([[{ id: 1, n: "a" }, { id: 2 }], [{ id: 1, n: "b" }, { id: 3 }]]);
   assert.deepEqual(merged.map((r) => r.id), [1, 2, 3]);
   assert.equal(merged[0].n, "a", "first wins");
+});
+
+test("shownMachine follows the active space, null for this computer", () => {
+  assert.equal(shownMachine([{ active: false, machine: "niku@localhost" }, { active: true, machine: null }]), null);
+  assert.equal(shownMachine([{ active: false, machine: null }, { active: true, machine: "niku@localhost" }]), "niku@localhost");
+  assert.equal(shownMachine([]), null);
+  assert.equal(shownMachine(undefined), null);
+});
+
+test("describeError names the machine for login, missing gh and unreachable", () => {
+  assert.equal(describeError("To get started with GitHub CLI, please run:  gh auth login"), "gh is not logged in: run `gh auth login`");
+  assert.equal(describeError("not logged into any GitHub hosts", { machine: "m1" }), "gh is not logged in on m1: run `gh auth login` there");
+  assert.equal(describeError("spawn gh ENOENT", { machine: "m1", rejected: true }), "gh (GitHub CLI) was not found on m1");
+  assert.equal(describeError("spawn gh ENOENT", { rejected: true }), "gh (GitHub CLI) was not found");
+  assert.equal(describeError("connection refused", { machine: "m1", rejected: true }), "can't reach m1");
+  assert.equal(describeError("HTTP 429: slow down"), "GitHub rate limit: backing off");
+  assert.equal(describeError("boom\nstack"), "boom");
 });

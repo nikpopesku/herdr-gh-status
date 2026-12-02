@@ -118,3 +118,19 @@ export function mergeRuns(lists) {
   const seen = new Set();
   return lists.flat().filter((r) => !seen.has(r.id) && seen.add(r.id));
 }
+
+/** The machine of the shown space (`hc machine ls` name), or null for this computer. */
+export function shownMachine(spaces) {
+  return (spaces ?? []).find((s) => s?.active)?.machine ?? null;
+}
+
+/** Panel text for a failed `gh` call. `rejected`: exec could not start it (vs. gh exiting non-zero). */
+export function describeError(msg, { machine = null, rejected = false, limited = false } = {}) {
+  const text = String(msg ?? "");
+  const where = machine ? ` on ${machine}` : "";
+  if (/auth login|not logged|gh auth|authentication/i.test(text)) return machine ? `gh is not logged in${where}: run \`gh auth login\` there` : "gh is not logged in: run `gh auth login`";
+  if (/ENOENT|not found|No such file/i.test(text)) return `gh (GitHub CLI) was not found${where}`;
+  if (rejected && machine) return `can't reach ${machine}`;
+  if (limited || isRateLimit(text)) return "GitHub rate limit: backing off";
+  return text.split("\n")[0].slice(0, 120);
+}
