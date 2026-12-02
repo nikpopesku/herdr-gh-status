@@ -42,8 +42,16 @@ export default class GhStatus extends View {
     let r;
     try { r = await exec("gh", args, { on: machine, timeout: 20000 }); }
     catch (e) { throw Object.assign(new Error(String(e?.message || e)), { rejected: true }); }
-    if (r.code !== 0) throw Object.assign(new Error((r.stderr || r.stdout).trim()), { limited: isRateLimit(r.stderr + r.stdout) });
+    if (r.code !== 0) {
+      const partial = this.partialGraphql(r.stdout); // gh exits 1 when only part of a query failed
+      if (partial) return partial;
+      throw Object.assign(new Error((r.stderr || r.stdout).trim()), { limited: isRateLimit(r.stderr + r.stdout), status: /HTTP (\d{3})/.exec(r.stderr)?.[1] });
+    }
     return JSON.parse(r.stdout);
+  }
+
+  partialGraphql(stdout) {
+    try { const json = JSON.parse(stdout); return json?.data ? json : null; } catch { return null; }
   }
 
   tick(cx) {
@@ -68,7 +76,7 @@ export default class GhStatus extends View {
         const repos = [...new Set([...(s.data?.prs ?? []).map((p) => p.repo), ...this.extra])].filter((r) => !mine.has(r));
         const json = await this.gh(["api", "graphql", "-f", `query=${buildQuery(repos)}`], machine);
         if (json.errors?.length && !json.data) throw Object.assign(new Error(json.errors[0].message), { limited: isRateLimit(json.errors[0].message) });
-        const next = parse(json.data), sig = JSON.stringify([next.prs, next.branches]);
+        const next = parse(json.data, json.errors), sig = JSON.stringify([next.prs, next.branches]);
         if (sig !== s.sig) { s.sig = sig; changed = true; }
         s.data = next; s.okAt = Date.now(); s.error = null;
         const busy = [...next.prs, ...next.branches].some((i) => i.runs.some((r) => r.state === "running"));
@@ -96,15 +104,7 @@ export default class GhStatus extends View {
       let wait = RUNS_IDLE;
       try {
         const all = [];
-        for (const repo of this.repoList(s)) { // one at a time, never in parallel
-          const lists = [], branches = (s.data?.prs ?? []).filter((p) => p.repo === repo).map((p) => p.branch);
-          for (const path of runsPaths(repo, s.data?.login, branches)) { // GitHub filters: my runs, then my PRs' branches
-            lists.push(parseRuns(repo, await this.gh(["api", path], machine)));
-          }
-          const runs = mergeRuns(lists);
-          for (const run of runs.filter((x) => x.state === "running").slice(0, 3)) await this.jobProgress(repo, run, machine);
-          all.push(...runs);
-        }
+        for (const repo of this.repoList(s)) all.push(...await this.repoRuns(s, repo, machine)); // one at a time, never in parallel
         all.sort((a, b) => (a.state === "running" ? 0 : 1) - (b.state === "running" ? 0 : 1) || b.at - a.at);
         s.runs = all.slice(0, 15); s.runsError = null; s.runsAt = Date.now();
         s.runsDelay = s.runs.some((r) => r.state === "running") ? RUNS_BUSY : RUNS_IDLE; wait = s.runsDelay;
@@ -115,6 +115,22 @@ export default class GhStatus extends View {
       s.runsNext = Date.now() + wait * 1000; s.runsBusy = false;
       if (s === this.s) cx.notify();
     });
+  }
+
+  /** One repo's runs; a repo this login can't read is skipped, not fatal for the others. */
+  async repoRuns(s, repo, machine) {
+    try {
+      const lists = [], branches = (s.data?.prs ?? []).filter((p) => p.repo === repo).map((p) => p.branch);
+      for (const path of runsPaths(repo, s.data?.login, branches)) { // GitHub filters: my runs, then my PRs' branches
+        lists.push(parseRuns(repo, await this.gh(["api", path], machine)));
+      }
+      const runs = mergeRuns(lists);
+      for (const run of runs.filter((x) => x.state === "running").slice(0, 3)) await this.jobProgress(repo, run, machine);
+      return runs;
+    } catch (e) {
+      if (!e.limited && (e.status === "404" || e.status === "403")) return [];
+      throw e;
+    }
   }
 
   async jobProgress(repo, run, machine) {

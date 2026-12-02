@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeRepos, buildQuery, describeError, isRateLimit, mergeRuns, parse, parseRollup, parseRuns, runsPaths, shownMachine } from "../mods/gh-status/query.js";
+import { activeRepos, buildQuery, describeError, isRateLimit, mergeRuns, missingRepos, parse, parseRollup, parseRuns, runsPaths, shownMachine } from "../mods/gh-status/query.js";
 
 const run = (id, name) => ({ databaseId: id, url: `https://github.com/o/r/actions/runs/${id}`, workflow: { name } });
 const check = (name, status, conclusion, wr) => ({
@@ -64,7 +64,7 @@ test("parse maps PRs and default branches", () => {
 });
 
 test("parse copes with no PRs", () => {
-  assert.deepEqual(parse({ prs: { nodes: [] } }), { prs: [], branches: [], mine: [], rate: null, login: null });
+  assert.deepEqual(parse({ prs: { nodes: [] } }), { prs: [], branches: [], mine: [], rate: null, login: null, missing: [] });
 });
 
 const repo = (name, pushedAt, contexts = []) => ({
@@ -150,4 +150,12 @@ test("describeError names the machine for login, missing gh and unreachable", ()
   assert.equal(describeError("connection refused", { machine: "m1", rejected: true }), "can't reach m1");
   assert.equal(describeError("HTTP 429: slow down"), "GitHub rate limit: backing off");
   assert.equal(describeError("boom\nstack"), "boom");
+});
+
+test("an extra repo this login can't see is dropped from Actions, not fatal", () => {
+  const errors = [{ message: "Could not resolve to a Repository with the name 'Org/private'." }, { message: "something else" }];
+  assert.deepEqual(missingRepos(errors), ["Org/private"]);
+  const m = parse({ viewer: { login: "me", repositories: { nodes: [] } }, prs: { nodes: [] }, r0: null }, errors);
+  assert.deepEqual(m.missing, ["Org/private"]);
+  assert.deepEqual(activeRepos(m, ["Org/private", "Org/ok"]), ["Org/ok"]);
 });

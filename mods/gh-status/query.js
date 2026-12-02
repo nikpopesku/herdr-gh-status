@@ -65,8 +65,13 @@ export function parseRollup(rollup) {
   return { state: rollup.state, runs, done: runs.reduce((s, r) => s + r.done, 0), total: runs.reduce((s, r) => s + r.total, 0) };
 }
 
-/** Turns the GraphQL `data` into what the view draws. */
-export function parse(data) {
+/** Repos GraphQL could not resolve for this login (no access, renamed, deleted). */
+export function missingRepos(errors) {
+  return (errors ?? []).map((e) => /Could not resolve to a Repository with the name '([^']+)'/.exec(e?.message ?? "")?.[1]).filter(Boolean);
+}
+
+/** Turns the GraphQL `data` (and any partial `errors`) into what the view draws. */
+export function parse(data, errors = []) {
   const prs = (data.prs?.nodes ?? []).filter((p) => p?.number).map((p) => ({
     repo: p.repository.nameWithOwner, number: p.number, title: p.title, url: p.url, draft: p.isDraft,
     review: p.reviewDecision, conflict: p.mergeable === "CONFLICTING", updatedAt: p.updatedAt, branch: p.headRefName ?? "",
@@ -79,7 +84,8 @@ export function parse(data) {
     .map((r) => { const t = r.defaultBranchRef.target ?? {};
       return { repo: r.nameWithOwner, branch: r.defaultBranchRef.name, headline: t.messageHeadline ?? "", oid: (t.oid ?? "").slice(0, 7),
         pushedAt: Date.parse(r.pushedAt) || 0, ...parseRollup(t.statusCheckRollup) }; });
-  return { prs, branches, mine: mine.map((r) => r?.nameWithOwner).filter(Boolean), rate: data.rateLimit ?? null, login: data.viewer?.login ?? null };
+  return { prs, branches, mine: mine.map((r) => r?.nameWithOwner).filter(Boolean), rate: data.rateLimit ?? null, login: data.viewer?.login ?? null,
+    missing: missingRepos(errors) };
 }
 
 const VALID_REPO = /^[\w.-]+\/[\w.-]+$/;
@@ -87,7 +93,8 @@ const VALID_REPO = /^[\w.-]+\/[\w.-]+$/;
 /** Repos worth watching now: open PRs, `extra`, pushed in the last day, or with a run in progress on the default branch. */
 export function activeRepos(data, extra = [], now = Date.now()) {
   const busy = (b) => now - b.pushedAt < ACTIVE_MS || b.runs.some((r) => r.state === "running");
-  const repos = [...(data?.prs ?? []).map((p) => p.repo), ...extra, ...(data?.branches ?? []).filter(busy).map((b) => b.repo)];
+  const missing = new Set(data?.missing ?? []); // an extra repo this machine's login can't see
+  const repos = [...(data?.prs ?? []).map((p) => p.repo), ...extra.filter((r) => !missing.has(r)), ...(data?.branches ?? []).filter(busy).map((b) => b.repo)];
   return [...new Set(repos)].filter((r) => VALID_REPO.test(r));
 }
 
