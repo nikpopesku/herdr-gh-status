@@ -1,7 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, theme, window, checking, props as getProps } from "herdr";
-import { buildQuery, parse, parseRuns, runsPaths, mergeRuns, isRateLimit } from "./query.js";
+import { buildQuery, parse, parseRuns, runsPaths, mergeRuns, isRateLimit, activeRepos } from "./query.js";
 
 const MIN = 5, BUSY = 10, IDLE = 30, MAX = 900, RATE_MIN = 180; // seconds
 const RUNS_BUSY = 60, RUNS_IDLE = 300; // Actions REST endpoint: gentler
@@ -38,7 +38,8 @@ export default class GhStatus extends View {
     cx.spawn(async (cx) => {
       let wait = this.delay;
       try {
-        const repos = [...new Set([...(this.data?.prs ?? []).map((p) => p.repo), ...this.extra])];
+        const mine = new Set(this.data?.mine ?? []); // my repos come with the viewer query; alias only the others
+        const repos = [...new Set([...(this.data?.prs ?? []).map((p) => p.repo), ...this.extra])].filter((r) => !mine.has(r));
         const r = await exec("gh", ["api", "graphql", "-f", `query=${buildQuery(repos)}`], { timeout: 20000 });
         if (r.code !== 0) throw Object.assign(new Error((r.stderr || r.stdout).trim()), { limited: isRateLimit(r.stderr + r.stdout) });
         const json = JSON.parse(r.stdout);
@@ -66,7 +67,7 @@ export default class GhStatus extends View {
     });
   }
 
-  repoList() { return [...new Set([...(this.data?.prs ?? []).map((p) => p.repo), ...this.extra])].filter((r) => /^[\w.-]+\/[\w.-]+$/.test(r)); }
+  repoList() { return activeRepos(this.data, this.extra); }
 
   refreshRuns(cx) {
     this.runsBusy = true;
@@ -189,7 +190,8 @@ export default class GhStatus extends View {
       const bits = [this.reviewLabel(p), p.draft && "draft", p.conflict && "conflict"].filter(Boolean);
       return this.row(t, `pr-${p.repo}-${p.number}`, `${short(p.repo)} #${p.number}`, p.title, { ...p, extra: bits.join(" · ") }, p.url);
     });
-    const branches = (d?.branches ?? []).map((b) => this.row(t, `br-${b.repo}`, `${short(b.repo)} ${b.branch}`, b.headline, { ...b, extra: b.oid }, `https://github.com/${b.repo}/actions`));
+    const watched = new Set(this.repoList());
+    const branches = (d?.branches ?? []).filter((b) => watched.has(b.repo)).map((b) => this.row(t, `br-${b.repo}`, `${short(b.repo)} ${b.branch}`, b.headline, { ...b, extra: b.oid }, `https://github.com/${b.repo}/actions`));
     const open = (k) => !this.hidden.has(k);
     const actions = open("actions") ? (this.runs ? (this.runs.length ? this.runs.map((r) => this.runItem(t, r)) : [div().px(12).py(4).text_size(12).text_color(t.dim).child("No runs.")])
       : [div().px(12).py(4).text_size(12).text_color(t.dim).child(this.runsError ?? "Loading…")]) : [];

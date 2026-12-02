@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildQuery, isRateLimit, mergeRuns, parse, parseRollup, parseRuns, runsPaths } from "../mods/gh-status/query.js";
+import { activeRepos, buildQuery, isRateLimit, mergeRuns, parse, parseRollup, parseRuns, runsPaths } from "../mods/gh-status/query.js";
 
 const run = (id, name) => ({ databaseId: id, url: `https://github.com/o/r/actions/runs/${id}`, workflow: { name } });
 const check = (name, status, conclusion, wr) => ({
@@ -13,7 +13,7 @@ test("buildQuery adds an alias per valid repo and drops unsafe names", () => {
   assert.match(q, /r1: repository\(owner: "o", name: "b"\)/);
   assert.doesNotMatch(q, /r2:/);
   assert.match(q, /author:@me/);
-  assert.match(q, /viewer \{ login \}/);
+  assert.match(q, /viewer \{ login repositories\(first: 100, isArchived: false, orderBy: \{ field: PUSHED_AT, direction: DESC \}\)/);
   assert.match(q, /headRefName/);
 });
 
@@ -64,7 +64,37 @@ test("parse maps PRs and default branches", () => {
 });
 
 test("parse copes with no PRs", () => {
-  assert.deepEqual(parse({ prs: { nodes: [] } }), { prs: [], branches: [], rate: null, login: null });
+  assert.deepEqual(parse({ prs: { nodes: [] } }), { prs: [], branches: [], mine: [], rate: null, login: null });
+});
+
+const repo = (name, pushedAt, contexts = []) => ({
+  nameWithOwner: name, pushedAt, defaultBranchRef: { name: "main", target: { oid: "abc1234", messageHeadline: "m", statusCheckRollup: { state: "SUCCESS", contexts: { nodes: contexts } } } },
+});
+
+test("parse reads my repos from the viewer and dedupes aliased extras", () => {
+  const m = parse({
+    viewer: { login: "me", repositories: { nodes: [repo("me/a", "2026-01-02T00:00:00Z"), repo("me/b", "2026-01-01T00:00:00Z")] } },
+    prs: { nodes: [] },
+    r0: repo("me/a", "2026-01-02T00:00:00Z"),
+    r1: repo("org/x", "2025-01-01T00:00:00Z"),
+  });
+  assert.deepEqual(m.mine, ["me/a", "me/b"]);
+  assert.deepEqual(m.branches.map((b) => b.repo), ["me/a", "me/b", "org/x"]);
+  assert.equal(m.branches[0].pushedAt, Date.parse("2026-01-02T00:00:00Z"));
+});
+
+test("activeRepos: open PRs, extras, pushed in the last day, or running", () => {
+  const now = Date.parse("2026-01-10T12:00:00Z");
+  const m = parse({
+    viewer: { login: "me", repositories: { nodes: [
+      repo("me/fresh", "2026-01-10T00:00:00Z"),
+      repo("me/stale", "2025-06-01T00:00:00Z"),
+      repo("me/dispatched", "2025-06-01T00:00:00Z", [check("deploy", "IN_PROGRESS", null, run(5, "Deploy"))]),
+    ] } },
+    prs: { nodes: [{ number: 1, title: "t", url: "u", repository: { nameWithOwner: "other/pr" } }] },
+  });
+  assert.deepEqual(activeRepos(m, ["me/pinned", "bad name"], now), ["other/pr", "me/pinned", "me/fresh", "me/dispatched"]);
+  assert.deepEqual(activeRepos(null), []);
 });
 
 test("parseRuns maps REST workflow runs", () => {

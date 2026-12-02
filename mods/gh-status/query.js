@@ -6,14 +6,18 @@ const ROLLUP = `statusCheckRollup { state contexts(first: 100) { nodes { __typen
   ... on CheckRun { name status conclusion detailsUrl checkSuite { workflowRun { databaseId url workflow { name } } } }
   ... on StatusContext { context state targetUrl } } } }`;
 
-/** One query: my open PRs plus the default-branch rollup of each repo in `repos` ("owner/name"). */
+const REPO_FIELDS = `nameWithOwner pushedAt defaultBranchRef { name target { ... on Commit { oid messageHeadline ${ROLLUP} } } }`;
+const MAX_REPOS = 100; // my repos, most recently pushed first (owned and collaborator)
+const ACTIVE_MS = 24 * 3600 * 1000; // a repo pushed this recently is watched in Actions and Default branches
+
+/** One query: my repos and their default-branch rollups, my open PRs, plus each extra repo in `repos` ("owner/name"). */
 export function buildQuery(repos) {
   const branches = repos.filter((r) => { const [o, n, ...x] = r.split("/"); return !x.length && SAFE.test(o ?? "") && SAFE.test(n ?? ""); })
     .map((r, i) => { const [o, n] = r.split("/");
-      return `r${i}: repository(owner: ${JSON.stringify(o)}, name: ${JSON.stringify(n)}) { nameWithOwner defaultBranchRef { name target { ... on Commit { oid messageHeadline ${ROLLUP} } } } }`; });
+      return `r${i}: repository(owner: ${JSON.stringify(o)}, name: ${JSON.stringify(n)}) { ${REPO_FIELDS} }`; });
   return `query {
   rateLimit { remaining resetAt }
-  viewer { login }
+  viewer { login repositories(first: ${MAX_REPOS}, isArchived: false, orderBy: { field: PUSHED_AT, direction: DESC }) { nodes { ${REPO_FIELDS} } } }
   prs: search(query: "is:pr is:open author:@me archived:false sort:updated-desc", type: ISSUE, first: 50) {
     nodes { ... on PullRequest { number title url isDraft updatedAt reviewDecision mergeable headRefName
       repository { nameWithOwner }
@@ -68,10 +72,23 @@ export function parse(data) {
     review: p.reviewDecision, conflict: p.mergeable === "CONFLICTING", updatedAt: p.updatedAt, branch: p.headRefName ?? "",
     ...parseRollup(p.commits?.nodes?.[0]?.commit?.statusCheckRollup),
   }));
-  const branches = Object.keys(data).filter((k) => /^r\d+$/.test(k)).map((k) => data[k]).filter((r) => r?.defaultBranchRef)
+  const mine = data.viewer?.repositories?.nodes ?? [];
+  const extra = Object.keys(data).filter((k) => /^r\d+$/.test(k)).map((k) => data[k]);
+  const seen = new Set();
+  const branches = [...mine, ...extra].filter((r) => r?.defaultBranchRef && !seen.has(r.nameWithOwner) && seen.add(r.nameWithOwner))
     .map((r) => { const t = r.defaultBranchRef.target ?? {};
-      return { repo: r.nameWithOwner, branch: r.defaultBranchRef.name, headline: t.messageHeadline ?? "", oid: (t.oid ?? "").slice(0, 7), ...parseRollup(t.statusCheckRollup) }; });
-  return { prs, branches, rate: data.rateLimit ?? null, login: data.viewer?.login ?? null };
+      return { repo: r.nameWithOwner, branch: r.defaultBranchRef.name, headline: t.messageHeadline ?? "", oid: (t.oid ?? "").slice(0, 7),
+        pushedAt: Date.parse(r.pushedAt) || 0, ...parseRollup(t.statusCheckRollup) }; });
+  return { prs, branches, mine: mine.map((r) => r?.nameWithOwner).filter(Boolean), rate: data.rateLimit ?? null, login: data.viewer?.login ?? null };
+}
+
+const VALID_REPO = /^[\w.-]+\/[\w.-]+$/;
+
+/** Repos worth watching now: open PRs, `extra`, pushed in the last day, or with a run in progress on the default branch. */
+export function activeRepos(data, extra = [], now = Date.now()) {
+  const busy = (b) => now - b.pushedAt < ACTIVE_MS || b.runs.some((r) => r.state === "running");
+  const repos = [...(data?.prs ?? []).map((p) => p.repo), ...extra, ...(data?.branches ?? []).filter(busy).map((b) => b.repo)];
+  return [...new Set(repos)].filter((r) => VALID_REPO.test(r));
 }
 
 /** True when gh's error looks like a rate limit (primary or secondary). */
