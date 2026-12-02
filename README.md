@@ -10,6 +10,8 @@ A [Herdr](https://herdr.dev) desktop-app mod: one side panel with your open GitH
 
 Repos are found for you: every repo you own or collaborate on (`viewer.repositories`, up to 100, archived ones skipped). Actions and Default branches show the ones active now: open PRs, pushed in the last 24 hours, or a run in progress on the default branch.
 
+**Several machines:** the panel follows the shown space's machine (Herdr's ssh machines, `hc machine ls`) and runs `gh` there, so it shows that machine's user's GitHub account. The header shows the login and, for another machine, its name. Each machine keeps its own data, polling and errors; only the shown one is polled. That machine needs `gh` installed and logged in for its user.
+
 Section headers hide and show their section, and the choice is remembered. Click a run or job to open it on GitHub.
 
 ## Needs
@@ -46,9 +48,11 @@ The panel shares the side stack with Files and Changes, and Herdr's tab bar only
 
 ## What it runs
 
+On the shown space's machine:
+
 - `gh api graphql` once per poll (rate-limit cost 1): your open PRs and the default-branch rollups.
 - `gh api repos/<repo>/actions/runs`, for active repos only, filtered by GitHub to `actor=<you>` plus `branch=<head>` for up to 5 of your open PRs in that repo, one request at a time, every 60s while a run is in progress and every 5 minutes otherwise, only while the Actions section is shown; plus the jobs of up to 3 running runs per repo.
-- `xdg-open` to open a link.
+- `xdg-open` to open a link, always on this computer.
 
 Errors double the wait up to 15 minutes; rate-limit errors wait at least 3 minutes. Polling pauses while the window is hidden.
 

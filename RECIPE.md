@@ -10,6 +10,7 @@ The mod fills its block on a `surface` background with `foreground` text. All co
 
 - **Header**, 36px high, 12px side padding, 1px `border` line underneath:
   - "GitHub" (semibold).
+  - The account shown, 11px `muted`: the `gh` login, plus ` · <machine>` when the shown space is on another machine.
   - A status line in 11px, `dim`: `updated 12s ago`, `loading…` before the first answer, or the error in `ansi1` with `· retry 2m`.
   - At the right, a `⟳` button in `muted` (5px radius, `hover` fill). While a manual refresh runs, it is replaced by a 13px spinner.
 - **Section headers**, 10.5px semibold `dim`, 12px side padding, 10px top / 4px bottom: `▾` (shown) or `▸` (hidden), the title in capitals, and a count. Sections in order: PULL REQUESTS, ACTIONS, DEFAULT BRANCHES (the last only when there is at least one branch).
@@ -28,6 +29,7 @@ Icons: `✓` passed in `ansi2`, `✕` failed in `ansi1`, `–` neutral in `dim`,
 
 - Click a PR or default-branch row to expand or collapse its runs. Right-click it to open the PR (or the repo's Actions page). Click a run, job or Actions row to open it on GitHub.
 - Click a section header to hide or show that section. The hidden set is saved in `localStorage` (`gh-status.hidden`). While ACTIONS is hidden, no Actions requests are made.
+- **Machines:** the panel follows the shown space's machine (`spaces()`, the active space's `machine`; null is this computer) and runs every `gh` call there with `exec(..., { on: machine })`, so it shows that machine's user's GitHub account. Each machine keeps its own data, timers, backoff and errors; switching shows the cached data at once and only the shown machine is polled. Errors name the machine: not logged in there, `gh` not found there, or "can't reach <machine>". `xdg-open` always runs on this computer.
 - The `⟳` button refreshes at once, at most once every 15 seconds.
 - **PR query** (open PRs plus default branches): every 10s while any check is running, 30s otherwise. The `poll_seconds` prop fixes it instead, minimum 5.
 - **Actions**: every 60s while a run is in progress, 5 minutes otherwise. When a PR or branch check starts running, Actions is fetched at once rather than waiting.

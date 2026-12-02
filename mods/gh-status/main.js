@@ -1,7 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, theme, window, checking, props as getProps } from "herdr";
-import { buildQuery, parse, parseRuns, runsPaths, mergeRuns, isRateLimit, activeRepos } from "./query.js";
+import { exec, theme, window, checking, spaces, props as getProps } from "herdr";
+import { buildQuery, parse, parseRuns, runsPaths, mergeRuns, isRateLimit, activeRepos, shownMachine, describeError } from "./query.js";
 
 const MIN = 5, BUSY = 10, IDLE = 30, MAX = 900, RATE_MIN = 180; // seconds
 const RUNS_BUSY = 60, RUNS_IDLE = 300; // Actions REST endpoint: gentler
@@ -13,97 +13,137 @@ export default class GhStatus extends View {
     const props = getProps() ?? {}; // props come from the layout block via props(), not the init argument
     this.fixed = Number(props?.poll_seconds) > 0 ? Math.max(MIN, Number(props.poll_seconds)) : 0; // 0 = adaptive
     this.extra = Array.isArray(props?.repos) ? props.repos : [];
-    this.delay = this.fixed || IDLE; this.nextAt = 0;
-    this.runs = null; this.runsError = null; this.runsAt = 0; this.runsNext = 0; this.runsBusy = false; this.runsDelay = RUNS_IDLE;
-    try { this.hidden = new Set(JSON.parse(localStorage.getItem("gh-status.hidden") ?? "[]")); } catch { this.hidden = new Set(); } this.data = null; this.error = null; this.okAt = 0;
-    this.open = new Set(); this.busy = false; this.lastManual = 0; this.ticks = 0; this.sig = "";
+    try { this.hidden = new Set(JSON.parse(localStorage.getItem("gh-status.hidden") ?? "[]")); } catch { this.hidden = new Set(); }
+    this.open = new Set(); this.lastManual = 0; this.ticks = 0;
+    this.byMachine = new Map(); this.machine = undefined; this.follow();
     if (checking()) return; // `herdr-app check` must not call GitHub
     cx.timer.every(5000, (cx) => this.tick(cx));
     this.tick(cx);
   }
 
+  // Each machine has its own gh login, so each gets its own data, timers and errors.
+  newState() {
+    return { data: null, error: null, okAt: 0, delay: this.fixed || IDLE, nextAt: 0, retry: 0, sig: "", busy: false, wasBusy: false,
+      runs: null, runsError: null, runsAt: 0, runsNext: 0, runsBusy: false, runsDelay: RUNS_IDLE };
+  }
+
+  /** Switches to the shown space's machine; true when it changed. */
+  follow() {
+    const machine = shownMachine(spaces());
+    if (machine === this.machine) return false;
+    const key = machine ?? "";
+    if (!this.byMachine.has(key)) this.byMachine.set(key, this.newState());
+    this.machine = machine; this.s = this.byMachine.get(key);
+    return true;
+  }
+
+  /** Runs gh on the shown machine; rejects with `rejected` when it could not start there. */
+  async gh(args, machine) {
+    let r;
+    try { r = await exec("gh", args, { on: machine, timeout: 20000 }); }
+    catch (e) { throw Object.assign(new Error(String(e?.message || e)), { rejected: true }); }
+    if (r.code !== 0) {
+      const partial = this.partialGraphql(r.stdout); // gh exits 1 when only part of a query failed
+      if (partial) return partial;
+      throw Object.assign(new Error((r.stderr || r.stdout).trim()), { limited: isRateLimit(r.stderr + r.stdout), status: /HTTP (\d{3})/.exec(r.stderr)?.[1] });
+    }
+    return JSON.parse(r.stdout);
+  }
+
+  partialGraphql(stdout) {
+    try { const json = JSON.parse(stdout); return json?.data ? json : null; } catch { return null; }
+  }
+
   tick(cx) {
     this.ticks++;
-    const due = !this.busy && Date.now() >= this.nextAt && window()?.visible !== false;
-    const runsDue = window()?.visible !== false && !this.hidden.has("actions") && !this.runsBusy && Date.now() >= this.runsNext && this.data;
+    const switched = this.follow(), s = this.s, shown = window()?.visible !== false;
+    const due = shown && !s.busy && Date.now() >= s.nextAt;
+    const runsDue = shown && !this.hidden.has("actions") && !s.runsBusy && Date.now() >= s.runsNext && s.data;
     if (runsDue) this.refreshRuns(cx);
     if (due) this.refresh(cx);
-    else if (this.ticks % 3 === 0) cx.notify(); // keep "updated Ns ago" fresh, cheaply
+    if (switched || (!due && this.ticks % 3 === 0)) cx.notify(); // keep "updated Ns ago" fresh, cheaply
   }
 
   refresh(cx, manual = false) {
-    if (this.busy) return;
-    this.busy = true; if (manual) cx.notify(); // routine polls redraw only if something changed
-    const hadError = this.error;
+    const s = this.s, machine = this.machine;
+    if (s.busy) return;
+    s.busy = true; if (manual) cx.notify(); // routine polls redraw only if something changed
+    const hadError = s.error;
     cx.spawn(async (cx) => {
-      let wait = this.delay;
+      let wait = s.delay, changed = false;
       try {
-        const mine = new Set(this.data?.mine ?? []); // my repos come with the viewer query; alias only the others
-        const repos = [...new Set([...(this.data?.prs ?? []).map((p) => p.repo), ...this.extra])].filter((r) => !mine.has(r));
-        const r = await exec("gh", ["api", "graphql", "-f", `query=${buildQuery(repos)}`], { timeout: 20000 });
-        if (r.code !== 0) throw Object.assign(new Error((r.stderr || r.stdout).trim()), { limited: isRateLimit(r.stderr + r.stdout) });
-        const json = JSON.parse(r.stdout);
+        const mine = new Set(s.data?.mine ?? []); // my repos come with the viewer query; alias only the others
+        const repos = [...new Set([...(s.data?.prs ?? []).map((p) => p.repo), ...this.extra])].filter((r) => !mine.has(r));
+        const json = await this.gh(["api", "graphql", "-f", `query=${buildQuery(repos)}`], machine);
         if (json.errors?.length && !json.data) throw Object.assign(new Error(json.errors[0].message), { limited: isRateLimit(json.errors[0].message) });
-        const next = parse(json.data), sig = JSON.stringify([next.prs, next.branches]);
-        if (sig !== this.sig) { this.sig = sig; this.changed = true; }
-        this.data = next; this.okAt = Date.now(); this.error = null;
+        const next = parse(json.data, json.errors), sig = JSON.stringify([next.prs, next.branches]);
+        if (sig !== s.sig) { s.sig = sig; changed = true; }
+        s.data = next; s.okAt = Date.now(); s.error = null;
         const busy = [...next.prs, ...next.branches].some((i) => i.runs.some((r) => r.state === "running"));
-        this.delay = this.fixed || (busy ? BUSY : IDLE); wait = this.delay;
-        if (busy && !this.wasBusy) this.runsNext = 0; // a check just started: look at Actions now, not in 5 minutes
-        this.wasBusy = busy;
-        if (this.data.rate?.remaining === 0) wait = Math.max(wait, (Date.parse(this.data.rate.resetAt) - Date.now()) / 1000);
+        s.delay = this.fixed || (busy ? BUSY : IDLE); wait = s.delay;
+        if (busy && !s.wasBusy) s.runsNext = 0; // a check just started: look at Actions now, not in 5 minutes
+        s.wasBusy = busy;
+        if (next.rate?.remaining === 0) wait = Math.max(wait, (Date.parse(next.rate.resetAt) - Date.now()) / 1000);
       } catch (e) {
-        const msg = String(e.message || e);
-        const login = /auth login|not logged|gh auth|authentication/i.test(msg);
-        const missing = /ENOENT|not found|No such file/i.test(msg) && !login;
-        this.error = login ? "gh is not logged in: run `gh auth login`" : missing ? "gh (GitHub CLI) was not found" : e.limited ? "GitHub rate limit: backing off" : msg.split("\n")[0].slice(0, 120);
-        this.delay = Math.min(MAX, Math.max(this.delay, MIN) * 2);
-        wait = e.limited ? Math.max(RATE_MIN, this.delay) : this.delay;
+        s.error = describeError(e.message || e, { machine, rejected: e.rejected, limited: e.limited });
+        s.delay = Math.min(MAX, Math.max(s.delay, MIN) * 2);
+        wait = e.limited ? Math.max(RATE_MIN, s.delay) : s.delay;
       }
-      this.nextAt = Date.now() + wait * 1000; this.retry = wait;
-      this.busy = false;
-      if (this.changed || manual || hadError !== this.error) cx.notify();
-      this.changed = false;
+      s.nextAt = Date.now() + wait * 1000; s.retry = wait;
+      s.busy = false;
+      if (s === this.s && (changed || manual || hadError !== s.error)) cx.notify();
     });
   }
 
-  repoList() { return activeRepos(this.data, this.extra); }
+  repoList(s = this.s) { return activeRepos(s.data, this.extra); }
 
   refreshRuns(cx) {
-    this.runsBusy = true;
+    const s = this.s, machine = this.machine;
+    s.runsBusy = true;
     cx.spawn(async (cx) => {
       let wait = RUNS_IDLE;
       try {
         const all = [];
-        for (const repo of this.repoList()) { // one at a time, never in parallel
-          const lists = [], branches = (this.data?.prs ?? []).filter((p) => p.repo === repo).map((p) => p.branch);
-          for (const path of runsPaths(repo, this.data?.login, branches)) { // GitHub filters: my runs, then my PRs' branches
-            const r = await exec("gh", ["api", path], { timeout: 20000 });
-            if (r.code !== 0) throw Object.assign(new Error((r.stderr || r.stdout).trim()), { limited: isRateLimit(r.stderr + r.stdout) });
-            lists.push(parseRuns(repo, JSON.parse(r.stdout)));
-          }
-          const runs = mergeRuns(lists);
-          for (const run of runs.filter((x) => x.state === "running").slice(0, 3)) {
-            const j = await exec("gh", ["api", `repos/${repo}/actions/runs/${run.id}/jobs?per_page=50`], { timeout: 20000 });
-            if (j.code === 0) { const jobs = JSON.parse(j.stdout).jobs ?? []; run.total = jobs.length; run.done = jobs.filter((x) => x.status === "completed").length; }
-          }
-          all.push(...runs);
-        }
+        for (const repo of this.repoList(s)) all.push(...await this.repoRuns(s, repo, machine)); // one at a time, never in parallel
         all.sort((a, b) => (a.state === "running" ? 0 : 1) - (b.state === "running" ? 0 : 1) || b.at - a.at);
-        this.runs = all.slice(0, 15); this.runsError = null; this.runsAt = Date.now();
-        this.runsDelay = this.runs.some((r) => r.state === "running") ? RUNS_BUSY : RUNS_IDLE; wait = this.runsDelay;
+        s.runs = all.slice(0, 15); s.runsError = null; s.runsAt = Date.now();
+        s.runsDelay = s.runs.some((r) => r.state === "running") ? RUNS_BUSY : RUNS_IDLE; wait = s.runsDelay;
       } catch (e) {
-        this.runsError = e.limited ? "rate limited" : String(e.message || e).split("\n")[0].slice(0, 80);
-        this.runsDelay = Math.min(MAX, this.runsDelay * 2); wait = e.limited ? Math.max(RATE_MIN, this.runsDelay) : this.runsDelay;
+        s.runsError = e.limited ? "rate limited" : describeError(e.message || e, { machine, rejected: e.rejected }).slice(0, 80);
+        s.runsDelay = Math.min(MAX, s.runsDelay * 2); wait = e.limited ? Math.max(RATE_MIN, s.runsDelay) : s.runsDelay;
       }
-      this.runsNext = Date.now() + wait * 1000; this.runsBusy = false; cx.notify();
+      s.runsNext = Date.now() + wait * 1000; s.runsBusy = false;
+      if (s === this.s) cx.notify();
     });
+  }
+
+  /** One repo's runs; a repo this login can't read is skipped, not fatal for the others. */
+  async repoRuns(s, repo, machine) {
+    try {
+      const lists = [], branches = (s.data?.prs ?? []).filter((p) => p.repo === repo).map((p) => p.branch);
+      for (const path of runsPaths(repo, s.data?.login, branches)) { // GitHub filters: my runs, then my PRs' branches
+        lists.push(parseRuns(repo, await this.gh(["api", path], machine)));
+      }
+      const runs = mergeRuns(lists);
+      for (const run of runs.filter((x) => x.state === "running").slice(0, 3)) await this.jobProgress(repo, run, machine);
+      return runs;
+    } catch (e) {
+      if (!e.limited && (e.status === "404" || e.status === "403")) return [];
+      throw e;
+    }
+  }
+
+  async jobProgress(repo, run, machine) {
+    try {
+      const jobs = (await this.gh(["api", `repos/${repo}/actions/runs/${run.id}/jobs?per_page=50`], machine)).jobs ?? [];
+      run.total = jobs.length; run.done = jobs.filter((x) => x.status === "completed").length;
+    } catch {} // progress is optional; the run row still shows
   }
 
   toggle(name, cx) {
     this.hidden.has(name) ? this.hidden.delete(name) : this.hidden.add(name);
     try { localStorage.setItem("gh-status.hidden", JSON.stringify([...this.hidden])); } catch {}
-    if (name === "actions" && !this.hidden.has(name)) this.runsNext = 0; // fetch when shown again
+    if (name === "actions" && !this.hidden.has(name)) this.s.runsNext = 0; // fetch when shown again
     cx.notify();
   }
 
@@ -128,13 +168,16 @@ export default class GhStatus extends View {
   }
 
   header(t) {
-    const status = this.error ? `${this.error}${this.retry ? ` · retry ${ago(this.retry * 1000)}` : ""}`
-      : this.okAt ? `updated ${ago(Date.now() - this.okAt)} ago` : "loading…";
+    const s = this.s;
+    const status = s.error ? `${s.error}${s.retry ? ` · retry ${ago(s.retry * 1000)}` : ""}`
+      : s.okAt ? `updated ${ago(Date.now() - s.okAt)} ago` : "loading…";
+    const who = [s.data?.login, this.machine].filter(Boolean).join(" · ");
     return h_flex().h(36).px(12).gap(8).items_center().flex_none().border_b(1).border_color(t.border)
       .child(div().font_semibold().child("GitHub"))
-      .child(div().flex_1().truncate().text_size(11).text_color(this.error ? t.ansi1 : t.dim).child(status))
-      .child(this.busy ? svg("mods/gh-status/spinner.svg").size(13).text_color(t.dim).spin(900)
-        : div().id("gh-refresh").px(6).text_color(t.muted).hover((s) => s.bg(t.hover)).rounded(5)
+      .children(who ? [div().flex_none().text_size(11).text_color(t.muted).child(who)] : [])
+      .child(div().flex_1().truncate().text_size(11).text_color(s.error ? t.ansi1 : t.dim).child(status))
+      .child(s.busy ? svg("mods/gh-status/spinner.svg").size(13).text_color(t.dim).spin(900)
+        : div().id("gh-refresh").px(6).text_color(t.muted).hover((st) => st.bg(t.hover)).rounded(5)
           .on_click((_e, cx) => { if (Date.now() - this.lastManual > 15000) { this.lastManual = Date.now(); this.refresh(cx, true); } }).child("⟳"));
   }
 
@@ -184,8 +227,9 @@ export default class GhStatus extends View {
       .children(expanded ? this.runRows(t, item, id) : []);
   }
 
-  render(cx) {
-    const t = theme(), d = this.data;
+  render(_cx) {
+    this.follow(); // the shown space may have moved to another machine since the last tick
+    const t = theme(), s = this.s, d = s.data;
     const prs = (d?.prs ?? []).map((p) => {
       const bits = [this.reviewLabel(p), p.draft && "draft", p.conflict && "conflict"].filter(Boolean);
       return this.row(t, `pr-${p.repo}-${p.number}`, `${short(p.repo)} #${p.number}`, p.title, { ...p, extra: bits.join(" · ") }, p.url);
@@ -193,15 +237,15 @@ export default class GhStatus extends View {
     const watched = new Set(this.repoList());
     const branches = (d?.branches ?? []).filter((b) => watched.has(b.repo)).map((b) => this.row(t, `br-${b.repo}`, `${short(b.repo)} ${b.branch}`, b.headline, { ...b, extra: b.oid }, `https://github.com/${b.repo}/actions`));
     const open = (k) => !this.hidden.has(k);
-    const actions = open("actions") ? (this.runs ? (this.runs.length ? this.runs.map((r) => this.runItem(t, r)) : [div().px(12).py(4).text_size(12).text_color(t.dim).child("No runs.")])
-      : [div().px(12).py(4).text_size(12).text_color(t.dim).child(this.runsError ?? "Loading…")]) : [];
+    const actions = open("actions") ? (s.runs ? (s.runs.length ? s.runs.map((r) => this.runItem(t, r)) : [div().px(12).py(4).text_size(12).text_color(t.dim).child("No runs.")])
+      : [div().px(12).py(4).text_size(12).text_color(t.dim).child(s.runsError ?? "Loading…")]) : [];
     return v_flex().id("gh-root").size_full().bg(t.surface).text_color(t.foreground)
       .child(this.header(t))
       .child(v_flex().id("gh-scroll").flex_1().overflow_y_scrollbar().pb(8)
         .child(this.section(t, "prs", "Pull requests", d ? d.prs.length : 0))
         .children(!open("prs") ? [] : d && !prs.length ? [div().px(12).py(4).text_size(12).text_color(t.dim).child("No open pull requests.")] : prs)
-        .child(this.section(t, "actions", "Actions", this.runs?.length ?? 0))
-        .children(this.runsError && this.runs && open("actions") ? [div().px(12).text_size(11).text_color(t.ansi1).child(`Actions: ${this.runsError}`)] : [])
+        .child(this.section(t, "actions", "Actions", s.runs?.length ?? 0))
+        .children(s.runsError && s.runs && open("actions") ? [div().px(12).text_size(11).text_color(t.ansi1).child(`Actions: ${s.runsError}`)] : [])
         .children(actions)
         .children(branches.length ? [this.section(t, "branches", "Default branches", branches.length), ...(open("branches") ? branches : [])] : []));
   }
