@@ -8,6 +8,8 @@ A [Herdr](https://herdr.dev) desktop-app mod: one side panel with your open GitH
 - **Actions:** the latest runs you triggered and runs on your open PRs' branches, running ones first, with job progress.
 - **Default branches:** the checks on the head commit of each repo's default branch, for example a deploy after a merge.
 
+Repos are found for you: every repo you own or collaborate on (`viewer.repositories`, up to 100, archived ones skipped). Actions and Default branches show the ones active now: open PRs, pushed in the last 24 hours, or a run in progress on the default branch.
+
 Section headers hide and show their section, and the choice is remembered. Click a run or job to open it on GitHub.
 
 ## Needs
@@ -35,7 +37,7 @@ The palette entry **GitHub status** also opens it as an overlay.
 
 | Prop | Default | Meaning |
 | --- | --- | --- |
-| `repos` | `[]` | Extra repos (`owner/name`) for the Actions and Default branches sections. Repos with your open PRs are always included. |
+| `repos` | `[]` | Extra repos (`owner/name`) to always show in Actions and Default branches, such as a repo you neither own nor collaborate on. Your own active repos are included without it. |
 | `poll_seconds` | adaptive | Fixed PR poll interval, minimum 5. Default: 10s while a check is running, 30s otherwise. |
 
 ### A toggle button next to Files and Changes
@@ -45,7 +47,7 @@ The panel shares the side stack with Files and Changes, and Herdr's tab bar only
 ## What it runs
 
 - `gh api graphql` once per poll (rate-limit cost 1): your open PRs and the default-branch rollups.
-- `gh api repos/<repo>/actions/runs`, filtered by GitHub to `actor=<you>` plus `branch=<head>` for up to 5 of your open PRs in that repo, one request at a time, every 60s while a run is in progress and every 5 minutes otherwise, only while the Actions section is shown; plus the jobs of up to 3 running runs per repo.
+- `gh api repos/<repo>/actions/runs`, for active repos only, filtered by GitHub to `actor=<you>` plus `branch=<head>` for up to 5 of your open PRs in that repo, one request at a time, every 60s while a run is in progress and every 5 minutes otherwise, only while the Actions section is shown; plus the jobs of up to 3 running runs per repo.
 - `xdg-open` to open a link.
 
 Errors double the wait up to 15 minutes; rate-limit errors wait at least 3 minutes. Polling pauses while the window is hidden.
