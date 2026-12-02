@@ -13,8 +13,9 @@ export function buildQuery(repos) {
       return `r${i}: repository(owner: ${JSON.stringify(o)}, name: ${JSON.stringify(n)}) { nameWithOwner defaultBranchRef { name target { ... on Commit { oid messageHeadline ${ROLLUP} } } } }`; });
   return `query {
   rateLimit { remaining resetAt }
+  viewer { login }
   prs: search(query: "is:pr is:open author:@me archived:false sort:updated-desc", type: ISSUE, first: 50) {
-    nodes { ... on PullRequest { number title url isDraft updatedAt reviewDecision mergeable
+    nodes { ... on PullRequest { number title url isDraft updatedAt reviewDecision mergeable headRefName
       repository { nameWithOwner }
       commits(last: 1) { nodes { commit { ${ROLLUP} } } } } }
   }
@@ -64,13 +65,13 @@ export function parseRollup(rollup) {
 export function parse(data) {
   const prs = (data.prs?.nodes ?? []).filter((p) => p?.number).map((p) => ({
     repo: p.repository.nameWithOwner, number: p.number, title: p.title, url: p.url, draft: p.isDraft,
-    review: p.reviewDecision, conflict: p.mergeable === "CONFLICTING", updatedAt: p.updatedAt,
+    review: p.reviewDecision, conflict: p.mergeable === "CONFLICTING", updatedAt: p.updatedAt, branch: p.headRefName ?? "",
     ...parseRollup(p.commits?.nodes?.[0]?.commit?.statusCheckRollup),
   }));
   const branches = Object.keys(data).filter((k) => /^r\d+$/.test(k)).map((k) => data[k]).filter((r) => r?.defaultBranchRef)
     .map((r) => { const t = r.defaultBranchRef.target ?? {};
       return { repo: r.nameWithOwner, branch: r.defaultBranchRef.name, headline: t.messageHeadline ?? "", oid: (t.oid ?? "").slice(0, 7), ...parseRollup(t.statusCheckRollup) }; });
-  return { prs, branches, rate: data.rateLimit ?? null };
+  return { prs, branches, rate: data.rateLimit ?? null, login: data.viewer?.login ?? null };
 }
 
 /** True when gh's error looks like a rate limit (primary or secondary). */
@@ -83,4 +84,20 @@ export function parseRuns(repo, json) {
     url: r.html_url, at: Date.parse(r.run_started_at ?? r.created_at) || 0,
     state: jobState((r.status ?? "").toUpperCase(), (r.conclusion ?? "").toUpperCase()), done: null, total: null,
   }));
+}
+
+const MAX_BRANCHES = 5; // branch-filtered requests per repo per poll: the Actions API rate-limits early
+
+/** Filtered Actions REST paths for one repo: runs I triggered, plus runs on my PRs' branches (most recent first). */
+export function runsPaths(repo, login, branches) {
+  const base = `repos/${repo}/actions/runs`;
+  const paths = login ? [`${base}?actor=${encodeURIComponent(login)}&per_page=8`] : [];
+  for (const b of [...new Set(branches.filter(Boolean))].slice(0, MAX_BRANCHES)) paths.push(`${base}?branch=${encodeURIComponent(b)}&per_page=3`);
+  return paths;
+}
+
+/** Flattens lists of runs, keeping the first of each run id. */
+export function mergeRuns(lists) {
+  const seen = new Set();
+  return lists.flat().filter((r) => !seen.has(r.id) && seen.add(r.id));
 }

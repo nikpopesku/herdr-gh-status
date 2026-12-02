@@ -5,7 +5,7 @@ A [Herdr](https://herdr.dev) desktop-app mod: one side panel with your open GitH
 ![gh-status](preview.png)
 
 - **Pull requests:** every open PR you authored, across repos, with review state, check progress and draft/conflict markers. Click a row to see its workflow runs and the jobs that failed or are running.
-- **Actions:** the latest runs of your repos, running ones first, with job progress.
+- **Actions:** the latest runs you triggered and runs on your open PRs' branches, running ones first, with job progress.
 - **Default branches:** the checks on the head commit of each repo's default branch, for example a deploy after a merge.
 
 Section headers hide and show their section, and the choice is remembered. Click a run or job to open it on GitHub.
@@ -45,7 +45,7 @@ The panel shares the side stack with Files and Changes, and Herdr's tab bar only
 ## What it runs
 
 - `gh api graphql` once per poll (rate-limit cost 1): your open PRs and the default-branch rollups.
-- `gh api repos/<repo>/actions/runs` one repo at a time, every 60s while a run is in progress and every 5 minutes otherwise, only while the Actions section is shown; plus the jobs of up to 3 running runs per repo.
+- `gh api repos/<repo>/actions/runs`, filtered by GitHub to `actor=<you>` plus `branch=<head>` for up to 5 of your open PRs in that repo, one request at a time, every 60s while a run is in progress and every 5 minutes otherwise, only while the Actions section is shown; plus the jobs of up to 3 running runs per repo.
 - `xdg-open` to open a link.
 
 Errors double the wait up to 15 minutes; rate-limit errors wait at least 3 minutes. Polling pauses while the window is hidden.

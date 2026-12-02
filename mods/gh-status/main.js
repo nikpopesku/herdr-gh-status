@@ -1,7 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, theme, window, checking, props as getProps } from "herdr";
-import { buildQuery, parse, parseRuns, isRateLimit } from "./query.js";
+import { buildQuery, parse, parseRuns, runsPaths, mergeRuns, isRateLimit } from "./query.js";
 
 const MIN = 5, BUSY = 10, IDLE = 30, MAX = 900, RATE_MIN = 180; // seconds
 const RUNS_BUSY = 60, RUNS_IDLE = 300; // Actions REST endpoint: gentler
@@ -75,9 +75,13 @@ export default class GhStatus extends View {
       try {
         const all = [];
         for (const repo of this.repoList()) { // one at a time, never in parallel
-          const r = await exec("gh", ["api", `repos/${repo}/actions/runs?per_page=8`], { timeout: 20000 });
-          if (r.code !== 0) throw Object.assign(new Error((r.stderr || r.stdout).trim()), { limited: isRateLimit(r.stderr + r.stdout) });
-          const runs = parseRuns(repo, JSON.parse(r.stdout));
+          const lists = [], branches = (this.data?.prs ?? []).filter((p) => p.repo === repo).map((p) => p.branch);
+          for (const path of runsPaths(repo, this.data?.login, branches)) { // GitHub filters: my runs, then my PRs' branches
+            const r = await exec("gh", ["api", path], { timeout: 20000 });
+            if (r.code !== 0) throw Object.assign(new Error((r.stderr || r.stdout).trim()), { limited: isRateLimit(r.stderr + r.stdout) });
+            lists.push(parseRuns(repo, JSON.parse(r.stdout)));
+          }
+          const runs = mergeRuns(lists);
           for (const run of runs.filter((x) => x.state === "running").slice(0, 3)) {
             const j = await exec("gh", ["api", `repos/${repo}/actions/runs/${run.id}/jobs?per_page=50`], { timeout: 20000 });
             if (j.code === 0) { const jobs = JSON.parse(j.stdout).jobs ?? []; run.total = jobs.length; run.done = jobs.filter((x) => x.status === "completed").length; }

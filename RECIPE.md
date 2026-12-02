@@ -1,6 +1,6 @@
 # gh-status
 
-A side panel for the Herdr app that shows the person's open GitHub pull requests, the latest GitHub Actions runs of their repos, and the CI status of each repo's default branch. It refreshes by itself through the `gh` CLI, so nobody has to reload GitHub tabs.
+A side panel for the Herdr app that shows the person's open GitHub pull requests, the latest GitHub Actions runs they triggered or that ran on their open PRs, and the CI status of each repo's default branch. It refreshes by itself through the `gh` CLI, so nobody has to reload GitHub tabs.
 
 ![gh-status](preview.png)
 
@@ -41,7 +41,8 @@ Icons: `✓` passed in `ansi2`, `✕` failed in `ansi1`, `–` neutral in `dim`,
 - Data, all through `exec("gh", …)`, using the person's `gh` login:
   - `gh api graphql -f query=…` with `search(query: "is:pr is:open author:@me archived:false sort:updated-desc", type: ISSUE, first: 50)`. For each PR it reads the last commit's `statusCheckRollup.contexts(first: 100)`: `CheckRun` (name, status, conclusion, detailsUrl, `checkSuite.workflowRun { databaseId url workflow { name } }`) and `StatusContext`. It adds one aliased `rN: repository(owner, name) { defaultBranchRef { name target { ... on Commit { oid messageHeadline statusCheckRollup … } } } }` per repo, plus `rateLimit { remaining resetAt }`.
   - Check runs are grouped by workflow run (checks without one by name). A run is running if any job is, else failed if any failed, else passed. `SKIPPED`, `CANCELLED`, `NEUTRAL` and `STALE` count as neutral.
-  - `gh api repos/<repo>/actions/runs?per_page=8` for each repo in turn, and `…/runs/<id>/jobs?per_page=50` for up to 3 running runs per repo.
+  - `viewer { login }` and each PR's `headRefName` come from the GraphQL query above; no extra call for the login.
+  - For each repo in turn, one request at a time: `gh api repos/<repo>/actions/runs?actor=<login>&per_page=8`, then `…/actions/runs?branch=<headRefName>&per_page=3` for up to 5 of the person's open PRs in that repo (most recently updated first, URL-encoded). Never fetch runs unfiltered. Merge the lists, drop duplicate run ids, then fetch `…/runs/<id>/jobs?per_page=50` for up to 3 running runs per repo.
 - Repos for Actions and Default branches: the repos of open PRs plus `repos`, each matching `owner/name` with only `[A-Za-z0-9_.-]`.
 - Links open with `exec("xdg-open", [url])`.
 
@@ -53,7 +54,7 @@ Icons: `✓` passed in `ansi2`, `✕` failed in `ansi1`, `–` neutral in `dim`,
 - `if (checking()) return;` in `init`, so `herdr-app check` doesn't call GitHub.
 - Herdr's shipped layouts are read-only: the panel needs a cloned layout. The shipped tab bar has buttons only for Files and Changes, so switching to them hides this panel with no way back unless the tab bar is cloned and given a GitHub button (see the README).
 - `xdg-open` is Linux; macOS needs `open` and Windows `explorer.exe`. Only tested on Linux.
-- Limits: 50 PRs, 100 checks per PR, 8 runs per repo, 15 Actions rows shown.
+- Limits: 50 PRs, 100 checks per PR, 8 own runs plus 3 per PR branch (5 branches) per repo, 15 Actions rows shown.
 
 ## Done when
 
