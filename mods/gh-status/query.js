@@ -111,11 +111,12 @@ export function parseRuns(repo, json) {
 }
 
 const MAX_BRANCHES = 5; // branch-filtered requests per repo per poll: the Actions API rate-limits early
+export const RUNS_PER_REPO = 30; // page size costs nothing: the rate limit counts requests, not runs
 
 /** Filtered Actions REST paths for one repo: runs I triggered, plus runs on my PRs' branches (most recent first). */
 export function runsPaths(repo, login, branches) {
   const base = `repos/${repo}/actions/runs`;
-  const paths = login ? [`${base}?actor=${encodeURIComponent(login)}&per_page=8`] : [];
+  const paths = login ? [`${base}?actor=${encodeURIComponent(login)}&per_page=${RUNS_PER_REPO}`] : [];
   for (const b of [...new Set(branches.filter(Boolean))].slice(0, MAX_BRANCHES)) paths.push(`${base}?branch=${encodeURIComponent(b)}&per_page=3`);
   return paths;
 }
@@ -124,6 +125,13 @@ export function runsPaths(repo, login, branches) {
 export function mergeRuns(lists) {
   const seen = new Set();
   return lists.flat().filter((r) => !seen.has(r.id) && seen.add(r.id));
+}
+
+/** Rows for the Actions list: running first, then newest; at most `perRepo` per repo, so one busy repo can't hide the others. */
+export function pickRuns(runs, perRepo = RUNS_PER_REPO) {
+  const sorted = [...runs].sort((a, b) => (a.state === "running" ? 0 : 1) - (b.state === "running" ? 0 : 1) || b.at - a.at);
+  const count = new Map();
+  return sorted.filter((r) => { const n = (count.get(r.repo) ?? 0) + 1; count.set(r.repo, n); return n <= perRepo; });
 }
 
 /** The machine of the shown space (`hc machine ls` name), or null for this computer. */

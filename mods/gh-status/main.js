@@ -1,7 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, theme, window, checking, spaces, props as getProps } from "herdr";
-import { buildQuery, parse, parseRuns, runsPaths, mergeRuns, isRateLimit, activeRepos, shownMachine, describeError } from "./query.js";
+import { buildQuery, parse, parseRuns, runsPaths, mergeRuns, pickRuns, isRateLimit, activeRepos, shownMachine, describeError } from "./query.js";
 
 const MIN = 5, BUSY = 10, IDLE = 30, MAX = 900, RATE_MIN = 180; // seconds
 const RUNS_BUSY = 60, RUNS_IDLE = 300; // Actions REST endpoint: gentler
@@ -97,6 +97,12 @@ export default class GhStatus extends View {
 
   repoList(s = this.s) { return activeRepos(s.data, this.extra); }
 
+  /** ⟳ also refetches Actions, unless that section is hidden or already loading. */
+  refreshActions(cx) {
+    if (this.hidden.has("actions") || this.s.runsBusy || !this.s.data) { this.s.runsNext = 0; return; }
+    this.refreshRuns(cx);
+  }
+
   refreshRuns(cx) {
     const s = this.s, machine = this.machine;
     s.runsBusy = true;
@@ -105,8 +111,7 @@ export default class GhStatus extends View {
       try {
         const all = [];
         for (const repo of this.repoList(s)) all.push(...await this.repoRuns(s, repo, machine)); // one at a time, never in parallel
-        all.sort((a, b) => (a.state === "running" ? 0 : 1) - (b.state === "running" ? 0 : 1) || b.at - a.at);
-        s.runs = all.slice(0, 15); s.runsError = null; s.runsAt = Date.now();
+        s.runs = pickRuns(all); s.runsError = null; s.runsAt = Date.now();
         s.runsDelay = s.runs.some((r) => r.state === "running") ? RUNS_BUSY : RUNS_IDLE; wait = s.runsDelay;
       } catch (e) {
         s.runsError = e.limited ? "rate limited" : describeError(e.message || e, { machine, rejected: e.rejected }).slice(0, 80);
@@ -178,7 +183,7 @@ export default class GhStatus extends View {
       .child(div().flex_1().truncate().text_size(11).text_color(s.error ? t.ansi1 : t.dim).child(status))
       .child(s.busy ? svg("mods/gh-status/spinner.svg").size(13).text_color(t.dim).spin(900)
         : div().id("gh-refresh").px(6).text_color(t.muted).hover((st) => st.bg(t.hover)).rounded(5)
-          .on_click((_e, cx) => { if (Date.now() - this.lastManual > 15000) { this.lastManual = Date.now(); this.refresh(cx, true); } }).child("⟳"));
+          .on_click((_e, cx) => { if (Date.now() - this.lastManual > 15000) { this.lastManual = Date.now(); this.refresh(cx, true); this.refreshActions(cx); } }).child("⟳"));
   }
 
   section(t, key, title, count) {
