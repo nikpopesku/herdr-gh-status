@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeRepos, buildQuery, describeError, isRateLimit, mergeRuns, missingRepos, parse, parseRollup, parseRuns, runsPaths, shownMachine } from "../mods/gh-status/query.js";
+import { activeRepos, buildQuery, describeError, isRateLimit, mergeRuns, missingRepos, parse, parseRollup, parseRuns, pickRuns, runsPaths, shownMachine } from "../mods/gh-status/query.js";
 
 const run = (id, name) => ({ databaseId: id, url: `https://github.com/o/r/actions/runs/${id}`, workflow: { name } });
 const check = (name, status, conclusion, wr) => ({
@@ -117,7 +117,7 @@ test("isRateLimit recognises primary and secondary limits", () => {
 test("runsPaths asks GitHub to filter by actor and by my PR branches", () => {
   const paths = runsPaths("o/r", "me", ["feat/x", "fix", "feat/x", "", "a", "b", "c", "d"]);
   assert.deepEqual(paths, [
-    "repos/o/r/actions/runs?actor=me&per_page=8",
+    "repos/o/r/actions/runs?actor=me&per_page=30",
     "repos/o/r/actions/runs?branch=feat%2Fx&per_page=3",
     "repos/o/r/actions/runs?branch=fix&per_page=3",
     "repos/o/r/actions/runs?branch=a&per_page=3",
@@ -158,4 +158,12 @@ test("an extra repo this login can't see is dropped from Actions, not fatal", ()
   const m = parse({ viewer: { login: "me", repositories: { nodes: [] } }, prs: { nodes: [] }, r0: null }, errors);
   assert.deepEqual(m.missing, ["Org/private"]);
   assert.deepEqual(activeRepos(m, ["Org/private", "Org/ok"]), ["Org/ok"]);
+});
+
+test("pickRuns puts running first, then newest, and caps each repo separately", () => {
+  const run = (repo, id, at, state = "passed") => ({ repo, id, at, state });
+  const busy = Array.from({ length: 5 }, (_, i) => run("o/busy", i, 100 + i));
+  const picked = pickRuns([...busy, run("o/quiet", 9, 1), run("o/busy", 7, 50, "running")], 3);
+  assert.deepEqual(picked.map((r) => r.id), [7, 4, 3, 9], "running first; busy capped at 3; quiet's old run still shown");
+  assert.equal(pickRuns(busy).length, 5, "default cap is per repo, not 15 overall");
 });
